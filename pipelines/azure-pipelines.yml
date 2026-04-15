@@ -1,0 +1,116 @@
+# =============================================================================
+# Azure DevOps Multi-Stage Pipeline — SaaS Platform IaC
+# =============================================================================
+# Stages: Lint -> Terraform Plan -> Terraform Apply -> Pulumi Preview -> Pulumi Up
+# Approval gates are enforced between Plan and Apply stages.
+# Environment-specific variable groups supply secrets (SPN credentials, etc.).
+# =============================================================================
+
+trigger:
+  branches:
+    include:
+      - main
+      - release/*
+  paths:
+    include:
+      - terraform/**
+      - pulumi/**
+      - pipelines/**
+
+pr:
+  branches:
+    include:
+      - main
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+parameters:
+  - name: environment
+    displayName: 'Target Environment'
+    type: string
+    default: 'dev'
+    values:
+      - dev
+      - prod
+
+  - name: deployTerraform
+    displayName: 'Deploy Terraform (networking + monitoring)'
+    type: boolean
+    default: true
+
+  - name: deployPulumi
+    displayName: 'Deploy Pulumi (application platform)'
+    type: boolean
+    default: true
+
+variables:
+  - group: 'saas-platform-${{ parameters.environment }}'
+  - name: terraformVersion
+    value: '1.6.6'
+  - name: pulumiVersion
+    value: '3.100.0'
+  - name: pythonVersion
+    value: '3.11'
+
+# =============================================================================
+# Stage 1: Lint and Validate
+# =============================================================================
+stages:
+  - stage: Lint
+    displayName: 'Lint & Validate'
+    jobs:
+      - job: TerraformLint
+        displayName: 'Terraform Lint'
+        steps:
+          - task: TerraformInstaller@1
+            inputs:
+              terraformVersion: $(terraformVersion)
+
+          - script: |
+              cd terraform
+              terraform fmt -check -recursive -diff
+            displayName: 'terraform fmt check'
+
+          - script: |
+              cd terraform
+              terraform init -backend=false
+              terraform validate
+            displayName: 'terraform validate'
+
+      - job: PulumiLint
+        displayName: 'Pulumi & Python Lint'
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: $(pythonVersion)
+
+          - script: |
+              pip install flake8 black
+              cd pulumi
+              flake8 --max-line-length=120 --exclude=.venv .
+              black --check --line-length=120 .
+            displayName: 'Python lint (flake8 + black)'
+
+  # ===========================================================================
+  # Stage 2: Terraform Plan & Apply
+  # ===========================================================================
+  - ${{ if parameters.deployTerraform }}:
+    - template: templates/terraform-stage.yml
+      parameters:
+        environment: ${{ parameters.environment }}
+        terraformVersion: $(terraformVersion)
+        workingDirectory: 'terraform'
+        varFile: 'environments/${{ parameters.environment }}.tfvars'
+
+  # ===========================================================================
+  # Stage 3: Pulumi Preview & Up
+  # ===========================================================================
+  - ${{ if parameters.deployPulumi }}:
+    - template: templates/pulumi-stage.yml
+      parameters:
+        environment: ${{ parameters.environment }}
+        pulumiVersion: $(pulumiVersion)
+        pythonVersion: $(pythonVersion)
+        workingDirectory: 'pulumi'
+        stackName: '${{ parameters.environment }}'

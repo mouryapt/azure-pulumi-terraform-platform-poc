@@ -1,0 +1,110 @@
+# =============================================================================
+# Reusable Terraform Stage Template
+# =============================================================================
+# Called from the root pipeline with environment-specific parameters.
+# Implements Plan -> (approval gate) -> Apply pattern.
+# =============================================================================
+
+parameters:
+  - name: environment
+    type: string
+  - name: terraformVersion
+    type: string
+  - name: workingDirectory
+    type: string
+  - name: varFile
+    type: string
+
+stages:
+  # ---------------------------------------------------------------------------
+  # Terraform Plan
+  # ---------------------------------------------------------------------------
+  - stage: TerraformPlan_${{ parameters.environment }}
+    displayName: 'Terraform Plan (${{ parameters.environment }})'
+    dependsOn: Lint
+    jobs:
+      - job: Plan
+        displayName: 'terraform plan'
+        steps:
+          - task: TerraformInstaller@1
+            inputs:
+              terraformVersion: ${{ parameters.terraformVersion }}
+
+          - task: AzureCLI@2
+            displayName: 'terraform init'
+            inputs:
+              azureSubscription: 'saas-platform-${{ parameters.environment }}-spn'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                cd ${{ parameters.workingDirectory }}
+                terraform init \
+                  -backend-config="key=saas-platform-${{ parameters.environment }}.tfstate"
+              addSpnToEnvironment: true
+
+          - task: AzureCLI@2
+            displayName: 'terraform plan'
+            inputs:
+              azureSubscription: 'saas-platform-${{ parameters.environment }}-spn'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                cd ${{ parameters.workingDirectory }}
+                terraform plan \
+                  -var-file="${{ parameters.varFile }}" \
+                  -out=tfplan-${{ parameters.environment }} \
+                  -input=false \
+                  -detailed-exitcode
+              addSpnToEnvironment: true
+
+          - publish: '${{ parameters.workingDirectory }}/tfplan-${{ parameters.environment }}'
+            artifact: 'tfplan-${{ parameters.environment }}'
+            displayName: 'Publish plan artifact'
+
+  # ---------------------------------------------------------------------------
+  # Terraform Apply (with environment approval gate)
+  # ---------------------------------------------------------------------------
+  - stage: TerraformApply_${{ parameters.environment }}
+    displayName: 'Terraform Apply (${{ parameters.environment }})'
+    dependsOn: TerraformPlan_${{ parameters.environment }}
+    condition: succeeded()
+    jobs:
+      - deployment: Apply
+        displayName: 'terraform apply'
+        environment: 'saas-platform-${{ parameters.environment }}'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: TerraformInstaller@1
+                  inputs:
+                    terraformVersion: ${{ parameters.terraformVersion }}
+
+                - download: current
+                  artifact: 'tfplan-${{ parameters.environment }}'
+
+                - task: AzureCLI@2
+                  displayName: 'terraform init'
+                  inputs:
+                    azureSubscription: 'saas-platform-${{ parameters.environment }}-spn'
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      cd ${{ parameters.workingDirectory }}
+                      terraform init \
+                        -backend-config="key=saas-platform-${{ parameters.environment }}.tfstate"
+                    addSpnToEnvironment: true
+
+                - task: AzureCLI@2
+                  displayName: 'terraform apply'
+                  inputs:
+                    azureSubscription: 'saas-platform-${{ parameters.environment }}-spn'
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      cd ${{ parameters.workingDirectory }}
+                      terraform apply \
+                        -auto-approve \
+                        -input=false \
+                        $(Pipeline.Workspace)/tfplan-${{ parameters.environment }}/tfplan-${{ parameters.environment }}
+                    addSpnToEnvironment: true

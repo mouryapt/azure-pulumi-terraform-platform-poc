@@ -1,0 +1,14 @@
+name: azure-saas-platform
+runtime:
+  name: python
+  options:
+    virtualenv: .venv
+description: >
+  Azure SaaS Platform IaC — provisions AKS, Azure SQL, Storage, Key Vault,
+  and App Services for a multi-tenant UK SaaS product. Uses Pulumi Python SDK
+  with reusable ComponentResources for composable, testable infrastructure.
+
+config:
+  azure-native:location:
+    description: Azure region for all resources
+    default: uksouth

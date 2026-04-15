@@ -1,0 +1,118 @@
+# =============================================================================
+# Reusable Pulumi Stage Template
+# =============================================================================
+# Called from the root pipeline with environment-specific parameters.
+# Implements Preview -> (approval gate) -> Up pattern.
+# =============================================================================
+
+parameters:
+  - name: environment
+    type: string
+  - name: pulumiVersion
+    type: string
+  - name: pythonVersion
+    type: string
+  - name: workingDirectory
+    type: string
+  - name: stackName
+    type: string
+
+stages:
+  # ---------------------------------------------------------------------------
+  # Pulumi Preview
+  # ---------------------------------------------------------------------------
+  - stage: PulumiPreview_${{ parameters.environment }}
+    displayName: 'Pulumi Preview (${{ parameters.environment }})'
+    dependsOn:
+      - Lint
+      - TerraformApply_${{ parameters.environment }}
+    condition: succeeded()
+    jobs:
+      - job: Preview
+        displayName: 'pulumi preview'
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: ${{ parameters.pythonVersion }}
+
+          - script: |
+              curl -fsSL https://get.pulumi.com | sh -s -- --version ${{ parameters.pulumiVersion }}
+              export PATH="$HOME/.pulumi/bin:$PATH"
+              echo "##vso[task.prependpath]$HOME/.pulumi/bin"
+            displayName: 'Install Pulumi CLI'
+
+          - task: AzureCLI@2
+            displayName: 'pulumi preview'
+            inputs:
+              azureSubscription: 'saas-platform-${{ parameters.environment }}-spn'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                cd ${{ parameters.workingDirectory }}
+                python -m venv .venv
+                source .venv/bin/activate
+                pip install -r requirements.txt
+
+                pulumi stack select ${{ parameters.stackName }}
+                pulumi preview --diff --expect-no-changes=false
+              addSpnToEnvironment: true
+            env:
+              PULUMI_ACCESS_TOKEN: $(PULUMI_ACCESS_TOKEN)
+
+  # ---------------------------------------------------------------------------
+  # Pulumi Up (with environment approval gate)
+  # ---------------------------------------------------------------------------
+  - stage: PulumiUp_${{ parameters.environment }}
+    displayName: 'Pulumi Up (${{ parameters.environment }})'
+    dependsOn: PulumiPreview_${{ parameters.environment }}
+    condition: succeeded()
+    jobs:
+      - deployment: Up
+        displayName: 'pulumi up'
+        environment: 'saas-platform-${{ parameters.environment }}'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: UsePythonVersion@0
+                  inputs:
+                    versionSpec: ${{ parameters.pythonVersion }}
+
+                - script: |
+                    curl -fsSL https://get.pulumi.com | sh -s -- --version ${{ parameters.pulumiVersion }}
+                    export PATH="$HOME/.pulumi/bin:$PATH"
+                    echo "##vso[task.prependpath]$HOME/.pulumi/bin"
+                  displayName: 'Install Pulumi CLI'
+
+                - task: AzureCLI@2
+                  displayName: 'pulumi up'
+                  inputs:
+                    azureSubscription: 'saas-platform-${{ parameters.environment }}-spn'
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      cd ${{ parameters.workingDirectory }}
+                      python -m venv .venv
+                      source .venv/bin/activate
+                      pip install -r requirements.txt
+
+                      pulumi stack select ${{ parameters.stackName }}
+                      pulumi up --yes --skip-preview
+                    addSpnToEnvironment: true
+                  env:
+                    PULUMI_ACCESS_TOKEN: $(PULUMI_ACCESS_TOKEN)
+
+                - task: AzureCLI@2
+                  displayName: 'Export stack outputs'
+                  inputs:
+                    azureSubscription: 'saas-platform-${{ parameters.environment }}-spn'
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      cd ${{ parameters.workingDirectory }}
+                      source .venv/bin/activate
+                      pulumi stack output --json > ../pulumi-outputs-${{ parameters.environment }}.json
+                      echo "Stack outputs exported successfully"
+                    addSpnToEnvironment: true
+                  env:
+                    PULUMI_ACCESS_TOKEN: $(PULUMI_ACCESS_TOKEN)

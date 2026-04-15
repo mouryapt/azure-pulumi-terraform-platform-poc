@@ -1,0 +1,17 @@
+config:
+  azure-native:location: uksouth
+  azure-saas-platform:environment: prod
+  azure-saas-platform:project_name: saas-platform
+  azure-saas-platform:cost_centre: "CC-PROD-001"
+  # AKS configuration — production cluster with autoscaling baseline
+  azure-saas-platform:aks_node_count: "5"
+  azure-saas-platform:aks_node_vm_size: Standard_D4s_v3
+  azure-saas-platform:aks_kubernetes_version: "1.29"
+  # Azure SQL — Standard S2 for production workloads
+  azure-saas-platform:sql_sku: S2
+  azure-saas-platform:sql_max_size_gb: "250"
+  # App Service — P1v3 for production
+  azure-saas-platform:app_service_sku_name: P1v3
+  # Storage — GRS for production geo-redundancy
+  azure-saas-platform:storage_replication: GRS
+  azure-saas-platform:storage_tier: Standard

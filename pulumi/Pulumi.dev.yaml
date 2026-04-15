@@ -1,0 +1,17 @@
+config:
+  azure-native:location: uksouth
+  azure-saas-platform:environment: dev
+  azure-saas-platform:project_name: saas-platform
+  azure-saas-platform:cost_centre: "CC-DEV-001"
+  # AKS configuration — small cluster for dev/test workloads
+  azure-saas-platform:aks_node_count: "2"
+  azure-saas-platform:aks_node_vm_size: Standard_D2s_v3
+  azure-saas-platform:aks_kubernetes_version: "1.29"
+  # Azure SQL — Basic tier for dev
+  azure-saas-platform:sql_sku: S0
+  azure-saas-platform:sql_max_size_gb: "10"
+  # App Service — B1 tier for dev
+  azure-saas-platform:app_service_sku_name: B1
+  # Storage — LRS for dev (no geo-redundancy needed)
+  azure-saas-platform:storage_replication: LRS
+  azure-saas-platform:storage_tier: Standard

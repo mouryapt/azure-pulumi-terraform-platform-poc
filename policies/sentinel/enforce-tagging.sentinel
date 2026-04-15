@@ -1,0 +1,105 @@
+# =============================================================================
+# Sentinel Policy: Enforce Mandatory Resource Tagging
+# =============================================================================
+# Enforcement level: hard-mandatory
+#
+# All Azure resources provisioned through Terraform must include the following
+# tags to meet the SaaS platform's cost allocation and operational requirements:
+#   - environment   : dev | staging | prod
+#   - project       : project identifier for billing attribution
+#   - cost-centre   : finance cost centre code (CC-XXX-000)
+#
+# Resources without these tags will be rejected at plan time.
+# =============================================================================
+
+import "tfplan/v2" as tfplan
+import "strings"
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+mandatory_tags = [
+    "environment",
+    "project",
+    "cost-centre",
+]
+
+valid_environments = [
+    "dev",
+    "staging",
+    "prod",
+]
+
+# ---------------------------------------------------------------------------
+# Helper: Check if a resource type supports tags
+# ---------------------------------------------------------------------------
+# Most Azure resources support tags, but a few (like subnet, NSG association)
+# are child resources that inherit tags from their parent.
+taggable_resource_prefixes = [
+    "azurerm_resource_group",
+    "azurerm_virtual_network",
+    "azurerm_network_security_group",
+    "azurerm_storage_account",
+    "azurerm_key_vault",
+    "azurerm_log_analytics_workspace",
+    "azurerm_application_insights",
+    "azurerm_monitor_action_group",
+    "azurerm_monitor_metric_alert",
+    "azurerm_private_dns_zone",
+]
+
+is_taggable = func(resource_type) {
+    for taggable_resource_prefixes as prefix {
+        if strings.has_prefix(resource_type, prefix) {
+            return true
+        }
+    }
+    return false
+}
+
+# ---------------------------------------------------------------------------
+# Rule: All taggable resources must have mandatory tags
+# ---------------------------------------------------------------------------
+all_resources = filter tfplan.resource_changes as _, rc {
+    rc.mode is "managed" and
+    (rc.change.actions contains "create" or rc.change.actions contains "update") and
+    is_taggable(rc.type)
+}
+
+tags_present = rule {
+    all all_resources as _, resource {
+        all mandatory_tags as tag {
+            resource.change.after.tags contains tag and
+            resource.change.after.tags[tag] is not ""
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Rule: Environment tag must be a valid value
+# ---------------------------------------------------------------------------
+valid_environment_value = rule {
+    all all_resources as _, resource {
+        resource.change.after.tags contains "environment" and
+        resource.change.after.tags["environment"] in valid_environments
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Rule: Cost centre tag must match expected pattern
+# ---------------------------------------------------------------------------
+valid_cost_centre = rule {
+    all all_resources as _, resource {
+        resource.change.after.tags contains "cost-centre" and
+        resource.change.after.tags["cost-centre"] matches "^CC-[A-Z]+-[0-9]{3}$"
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Main policy
+# ---------------------------------------------------------------------------
+main = rule {
+    tags_present and
+    valid_environment_value and
+    valid_cost_centre
+}

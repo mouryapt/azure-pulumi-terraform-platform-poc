@@ -1,0 +1,126 @@
+# =============================================================================
+# Sentinel Policy: Restrict VM Sizes
+# =============================================================================
+# Enforcement level: soft-mandatory
+#
+# Restricts the VM sizes that can be used for AKS node pools and any
+# standalone VMs. This prevents cost overruns from developers accidentally
+# provisioning oversized compute and ensures the SaaS platform stays within
+# the approved Azure Reserved Instance portfolio.
+#
+# Approved sizes are split by environment — dev gets smaller instances,
+# prod gets the full range including memory-optimised SKUs.
+# =============================================================================
+
+import "tfplan/v2" as tfplan
+import "strings"
+
+# ---------------------------------------------------------------------------
+# Approved VM sizes per environment
+# ---------------------------------------------------------------------------
+approved_vm_sizes = {
+    "dev": [
+        "Standard_B2s",
+        "Standard_B2ms",
+        "Standard_D2s_v3",
+        "Standard_D2s_v5",
+        "Standard_D4s_v3",
+        "Standard_D4s_v5",
+    ],
+    "prod": [
+        "Standard_D2s_v3",
+        "Standard_D2s_v5",
+        "Standard_D4s_v3",
+        "Standard_D4s_v5",
+        "Standard_D8s_v3",
+        "Standard_D8s_v5",
+        "Standard_D16s_v5",
+        "Standard_E4s_v5",
+        "Standard_E8s_v5",
+        "Standard_E16s_v5",
+    ],
+}
+
+# ---------------------------------------------------------------------------
+# Determine the target environment from resource tags
+# ---------------------------------------------------------------------------
+get_environment = func(resource) {
+    if resource.change.after.tags is not null and
+       resource.change.after.tags contains "environment" {
+        return resource.change.after.tags["environment"]
+    }
+    return "unknown"
+}
+
+# ---------------------------------------------------------------------------
+# Rule: AKS node pool VM sizes must be in the approved list
+# ---------------------------------------------------------------------------
+aks_clusters = filter tfplan.resource_changes as _, rc {
+    rc.type is "azurerm_kubernetes_cluster" and
+    rc.mode is "managed" and
+    (rc.change.actions contains "create" or rc.change.actions contains "update")
+}
+
+aks_vm_sizes_approved = rule {
+    all aks_clusters as _, cluster {
+        all cluster.change.after.default_node_pool as pool {
+            env = get_environment(cluster)
+            if env in keys(approved_vm_sizes) {
+                pool.vm_size in approved_vm_sizes[env]
+            } else {
+                # Unknown environment — fail safe by denying
+                false
+            }
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Rule: AKS additional node pools must use approved sizes
+# ---------------------------------------------------------------------------
+aks_node_pools = filter tfplan.resource_changes as _, rc {
+    rc.type is "azurerm_kubernetes_cluster_node_pool" and
+    rc.mode is "managed" and
+    (rc.change.actions contains "create" or rc.change.actions contains "update")
+}
+
+node_pool_sizes_approved = rule {
+    all aks_node_pools as _, pool {
+        env = get_environment(pool)
+        if env in keys(approved_vm_sizes) {
+            pool.change.after.vm_size in approved_vm_sizes[env]
+        } else {
+            false
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Rule: Standalone VMs (if any) must use approved sizes
+# ---------------------------------------------------------------------------
+virtual_machines = filter tfplan.resource_changes as _, rc {
+    rc.type is "azurerm_virtual_machine" or rc.type is "azurerm_linux_virtual_machine" or
+    rc.type is "azurerm_windows_virtual_machine" and
+    rc.mode is "managed" and
+    (rc.change.actions contains "create" or rc.change.actions contains "update")
+}
+
+vm_sizes_approved = rule {
+    all virtual_machines as _, vm {
+        env = get_environment(vm)
+        if env in keys(approved_vm_sizes) {
+            vm.change.after.size in approved_vm_sizes[env]
+        } else {
+            false
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Main policy
+# ---------------------------------------------------------------------------
+main = rule {
+    aks_vm_sizes_approved and
+    node_pool_sizes_approved and
+    vm_sizes_approved
+}
